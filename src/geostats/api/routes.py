@@ -8,8 +8,8 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
-from sqlalchemy import func, text
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select, text, true
+from sqlalchemy.orm import Session, aliased
 
 from geostats.api.deps import get_db, get_geo_client, get_rating_cutoff
 from geostats.api.schemas import (
@@ -311,26 +311,36 @@ async def health(db: Session = Depends(get_db)) -> HealthResponse:  # noqa: B008
     return HealthResponse(status=overall, db=db_status)  # type: ignore[arg-type]
 
 
+_LANDING_PROFILES = 6
+
+
 @router.get("/")
 async def landing(
     request: Request, db: Session = Depends(get_db)  # noqa: B008
 ) -> Response:
-    latest_snap_sq = (
-        db.query(func.max(RatingSnapshot.captured_at))
-        .filter(RatingSnapshot.account_id == Account.id)
-        .correlate(Account)
-        .scalar_subquery()
-    )
-    top_profiles = (
-        db.query(Account, RatingSnapshot)
-        .join(
-            RatingSnapshot,
-            (RatingSnapshot.account_id == Account.id)
-            & (RatingSnapshot.captured_at == latest_snap_sq),
-        )
+    # Pick the accounts first: the latest snapshot of every account takes seconds to find.
+    # A few spare ones stand in for accounts that were polled but have no snapshot.
+    popular = (
+        db.query(Account)
         .filter(Account.last_polled_at.isnot(None))
         .order_by(Account.lookup_count.desc())
-        .limit(6)
+        .limit(4 * _LANDING_PROFILES)
+        .subquery()
+    )
+    account = aliased(Account, popular)
+    latest = aliased(
+        RatingSnapshot,
+        select(RatingSnapshot)
+        .where(RatingSnapshot.account_id == popular.c.id)
+        .order_by(RatingSnapshot.captured_at.desc())
+        .limit(1)
+        .lateral(),
+    )
+    top_profiles = (
+        db.query(account, latest)
+        .join(latest, true())
+        .order_by(account.lookup_count.desc())
+        .limit(_LANDING_PROFILES)
         .all()
     )
     return templates.TemplateResponse(
