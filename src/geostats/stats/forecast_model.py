@@ -10,26 +10,30 @@ Model = dict[str, Any]
 
 
 def predict(model: Model, rows: Floats) -> Floats:
-    """Predicted rating change for each feature row; missing values take the stored medians."""
-    medians = np.asarray(model["medians"], dtype=np.float64)
-    filled = np.where(np.isnan(rows), medians, rows)
+    """Predicted rating change for each feature row.
+
+    Missing values take the stored medians in a ridge model and their own branch in a tree.
+    """
     if model["kind"] == "ridge":
+        filled = np.where(np.isnan(rows), np.asarray(model["medians"]), rows)
         scaled = (filled - np.asarray(model["mean"])) / np.asarray(model["scale"])
         linear: Floats = scaled @ np.asarray(model["coef"]) + model["intercept"]
         return linear
-    total = np.full(filled.shape[0], model["init"], dtype=np.float64)
-    every = np.arange(filled.shape[0])
+    total = np.full(rows.shape[0], model["init"], dtype=np.float64)
+    every = np.arange(rows.shape[0])
     for tree in model["trees"]:
         feature = np.asarray(tree["feature"])
         threshold = np.asarray(tree["threshold"])
+        missing_left = np.asarray(tree["missing_left"])
         left = np.asarray(tree["left"])
         right = np.asarray(tree["right"])
-        node = np.zeros(filled.shape[0], dtype=np.int64)
+        node = np.zeros(rows.shape[0], dtype=np.int64)
         while True:
             inner = left[node] >= 0
             if not inner.any():
                 break
-            go_left = filled[every, np.maximum(feature[node], 0)] <= threshold[node]
+            value = rows[every, feature[node]]
+            go_left = np.where(np.isnan(value), missing_left[node], value <= threshold[node])
             node = np.where(inner, np.where(go_left, left[node], right[node]), node)
-        total += model["learning_rate"] * np.asarray(tree["value"])[node]
+        total += np.asarray(tree["value"])[node]
     return total

@@ -63,12 +63,10 @@ def test_report_shows_each_forecast_with_its_interval() -> None:
     assert "| Theil–Sen trend − no change | +5.0 [+4.0, +6.0] |" in text
 
 
-def test_report_marks_criteria_and_keeps_the_blind_one_pending() -> None:
+def test_report_marks_criteria() -> None:
     text = render(RESULTS, "abc1234")
     assert "1. 7 days: MAE below no change, interval excludes zero: **pass**" in text
     assert "2. 30 days: MAE below no change, interval excludes zero: **fail**" in text
-    assert "4. 7 days on forecasts made after 2026-10-12: **pending**" in text
-    assert "one exploratory look at the test period" in text
 
 
 def test_report_has_tiers_modes_and_candidates() -> None:

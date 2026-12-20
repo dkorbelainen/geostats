@@ -10,28 +10,28 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import Ridge
 from sklearn.model_selection import GroupKFold
 
 from benchmarks.forecast.data import Account, load
 from benchmarks.forecast.evaluate import mae_difference, summarize
-from benchmarks.forecast.instances import Instances, Series, build, weekly_origins
+from benchmarks.forecast.instances import Instances, Series, build, origins_every
 from geostats.config import Settings
 from geostats.stats.forecast_features import FEATURES, Floats
 from geostats.stats.forecast_model import Model, predict
 
 HORIZONS = (7, 30)
 FIRST_ORIGIN = datetime(2026, 7, 15, tzinfo=UTC)
-TEST_START = datetime(2026, 9, 9, tzinfo=UTC)
-FROZEN_UNTIL = datetime(2026, 10, 12, tzinfo=UTC)
+TEST_START = datetime(2026, 10, 12, tzinfo=UTC)
+FROZEN_UNTIL = datetime(2026, 12, 20, tzinfo=UTC)
 MODES: tuple[Series, ...] = ("moving", "nomove", "nmpz")
 RIDGE_ALPHAS = (0.1, 1.0, 10.0, 100.0)
-GBR_LOSSES = ("absolute_error", "huber")
-GBR_DEPTHS = (2, 3)
-GBR_TREES = (100, 300)
-GBR_LEARNING_RATE = 0.05
-RIDGE_TOLERANCE = 0.01
+GBR_LEAVES = (7, 15, 31)
+GBR_TREES = (150, 300)
+GBR_LEARNING_RATE = 0.03
+GBR_LEAF_SAMPLES = 1000
+GBR_L2 = 10.0
 FOLDS = 5
 SEED = 0
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,80 +61,81 @@ def fit_ridge(rows: Floats, target: Floats, alpha: float) -> Model:
     }
 
 
-def fit_gbr(rows: Floats, target: Floats, loss: str, depth: int) -> GradientBoostingRegressor:
-    booster = GradientBoostingRegressor(
-        loss=loss,
-        max_depth=depth,
-        n_estimators=max(GBR_TREES),
+def fit_gbr(rows: Floats, target: Floats, leaves: int) -> HistGradientBoostingRegressor:
+    booster = HistGradientBoostingRegressor(
+        loss="absolute_error",
+        max_leaf_nodes=leaves,
+        max_iter=max(GBR_TREES),
         learning_rate=GBR_LEARNING_RATE,
+        min_samples_leaf=GBR_LEAF_SAMPLES,
+        l2_regularization=GBR_L2,
+        early_stopping=False,
         random_state=SEED,
     )
     return booster.fit(rows, target)
 
 
-def export_gbr(booster: GradientBoostingRegressor, medians: Floats, trees: int) -> Model:
+def export_gbr(booster: HistGradientBoostingRegressor, trees: int) -> Model:
+    stages = [stage[0].nodes for stage in booster._predictors[:trees]]
     return {
         "kind": "gbr",
-        "medians": medians.tolist(),
-        "init": float(booster.init_.predict(np.zeros((1, medians.size)))[0]),
-        "learning_rate": booster.learning_rate,
+        "init": float(booster._baseline_prediction.item()),
         "trees": [
             {
-                "feature": stage[0].tree_.feature.tolist(),
-                "threshold": stage[0].tree_.threshold.tolist(),
-                "left": stage[0].tree_.children_left.tolist(),
-                "right": stage[0].tree_.children_right.tolist(),
-                "value": stage[0].tree_.value[:, 0, 0].tolist(),
+                "feature": nodes["feature_idx"].tolist(),
+                "threshold": np.where(nodes["is_leaf"], 0.0, nodes["num_threshold"]).tolist(),
+                "missing_left": nodes["missing_go_to_left"].tolist(),
+                "left": np.where(nodes["is_leaf"], -1, nodes["left"].astype(np.int64)).tolist(),
+                "right": np.where(nodes["is_leaf"], -1, nodes["right"].astype(np.int64)).tolist(),
+                "value": nodes["value"].tolist(),
             }
-            for stage in booster.estimators_[:trees]
+            for nodes in stages
         ],
     }
 
 
-def gbr_name(loss: str, depth: int, trees: int) -> str:
-    return f"gbr {loss} depth={depth} trees={trees}"
+def gbr_name(leaves: int, trees: int) -> str:
+    return f"gbr leaves={leaves} trees={trees}"
 
 
 def ridge_name(alpha: float) -> str:
     return f"ridge alpha={alpha:g}"
 
 
+def _fold_errors(
+    rows: Floats, target: Floats, held_rows: Floats, held_target: Floats
+) -> dict[str, Floats]:
+    """Absolute errors of every candidate on one held-out fold."""
+    errors: dict[str, Floats] = {}
+    for alpha in RIDGE_ALPHAS:
+        predicted = predict(fit_ridge(rows, target, alpha), held_rows)
+        errors[ridge_name(alpha)] = np.abs(predicted - held_target)
+    for leaves in GBR_LEAVES:
+        booster = fit_gbr(rows, target, leaves)
+        for count, staged in enumerate(booster.staged_predict(held_rows), start=1):
+            if count in GBR_TREES:
+                errors[gbr_name(leaves, count)] = np.abs(staged - held_target)
+    return errors
+
+
 def cross_validate(rows: Floats, target: Floats, groups: NDArray[np.str_]) -> dict[str, float]:
     """Mean absolute error of every candidate, pooled over account-grouped folds."""
-    errors: dict[str, list[Floats]] = {}
-    for train, held in GroupKFold(n_splits=FOLDS).split(rows, target, groups):
-        for alpha in RIDGE_ALPHAS:
-            model = fit_ridge(rows[train], target[train], alpha)
-            errors.setdefault(ridge_name(alpha), []).append(
-                np.abs(predict(model, rows[held]) - target[held])
-            )
-        medians = np.nanmedian(rows[train], axis=0)
-        held_rows = _fill(rows[held], medians)
-        for loss in GBR_LOSSES:
-            for depth in GBR_DEPTHS:
-                booster = fit_gbr(_fill(rows[train], medians), target[train], loss, depth)
-                for count, staged in enumerate(booster.staged_predict(held_rows), start=1):
-                    if count in GBR_TREES:
-                        errors.setdefault(gbr_name(loss, depth, count), []).append(
-                            np.abs(staged - target[held])
-                        )
-    return {name: float(np.concatenate(parts).mean()) for name, parts in errors.items()}
+    errors = [
+        _fold_errors(rows[train], target[train], rows[held], target[held])
+        for train, held in GroupKFold(n_splits=FOLDS).split(rows, target, groups)
+    ]
+    return {name: float(np.concatenate([e[name] for e in errors]).mean()) for name in errors[0]}
 
 
 def select(scores: dict[str, float]) -> str:
-    """Lowest error; the best ridge wins when it is within RIDGE_TOLERANCE of it."""
-    best = min(scores, key=lambda name: scores[name])
-    ridge = min((n for n in scores if n.startswith("ridge")), key=lambda name: scores[name])
-    return ridge if scores[ridge] <= scores[best] * (1 + RIDGE_TOLERANCE) else best
+    return min(scores, key=lambda name: scores[name])
 
 
 def fit_named(name: str, rows: Floats, target: Floats) -> Model:
     if name.startswith("ridge"):
         return fit_ridge(rows, target, float(name.split("=")[1]))
-    _, loss, depth, trees = name.split()
-    medians = np.nanmedian(rows, axis=0)
-    booster = fit_gbr(_fill(rows, medians), target, loss, int(depth.split("=")[1]))
-    return export_gbr(booster, medians, int(trees.split("=")[1]))
+    leaves, trees = (int(part.split("=")[1]) for part in name.split()[1:])
+    return export_gbr(fit_gbr(rows, target, leaves), trees)
 
 
 def _compare(predicted: Floats, baseline: Floats, part: Instances) -> list[float]:
@@ -156,11 +157,12 @@ def score(model: Model, part: Instances) -> dict[str, Any]:
     }
 
 
-def run_horizon(accounts: dict[str, Account], horizon: int, origins: list[float]) -> dict[str, Any]:
+def run_horizon(accounts: dict[str, Account], horizon: int) -> dict[str, Any]:
     start = TEST_START.timestamp()
-    overall = build(accounts, "overall", horizon, origins)
+    weekly = origins_every(7, FIRST_ORIGIN, FROZEN_UNTIL)
+    overall = build(accounts, "overall", horizon, origins_every(1, FIRST_ORIGIN, FROZEN_UNTIL))
     dev = overall.where(overall.target_times <= start)
-    test = overall.where(overall.origins >= start)
+    test = overall.where((overall.origins >= start) & np.isin(overall.origins, weekly))
     scores = cross_validate(dev.features, dev.actual, dev.accounts)
     chosen = select(scores)
     model = fit_named(chosen, dev.features, dev.actual)
@@ -172,7 +174,7 @@ def run_horizon(accounts: dict[str, Account], horizon: int, origins: list[float]
     tier_of = np.digitize(test.current, edges)
     modes = {}
     for series in MODES:
-        instances = build(accounts, series, horizon, origins)
+        instances = build(accounts, series, horizon, weekly)
         modes[series] = score(model, instances.where(instances.origins >= start))
     return {
         "development": {"forecasts": len(dev), "accounts": int(np.unique(dev.accounts).size)},
@@ -195,7 +197,8 @@ def run_horizon(accounts: dict[str, Account], horizon: int, origins: list[float]
             for tier in range(len(edges) + 1)
         ],
         "modes": modes,
-        "model": model,
+        # The site gets the selected recipe fitted on every resolved forecast.
+        "model": fit_named(chosen, overall.features, overall.actual),
     }
 
 
@@ -221,8 +224,7 @@ def main() -> None:
 
     since = Settings.model_fields["rating_system_cutoff"].default
     accounts = load(args.export, since, FROZEN_UNTIL)
-    origins = weekly_origins(FIRST_ORIGIN, FROZEN_UNTIL)
-    horizons = {str(h): run_horizon(accounts, h, origins) for h in HORIZONS}
+    horizons = {str(h): run_horizon(accounts, h) for h in HORIZONS}
     models = {key: result.pop("model") for key, result in horizons.items()}
 
     MODEL_PATH.parent.mkdir(exist_ok=True)

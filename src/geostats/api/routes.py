@@ -459,10 +459,13 @@ async def profile_page(
             "country_sim": pm.country_similarity if pm else None,
             "country_rating": _latest_rating(pm.country_match_id if pm else None),
         }
-        fc_7d = forecast_rating(era_snaps, "overall", 7)
-        fc_30d = forecast_rating(era_snaps, "overall", 30)
+        legacy = [s for s in snaps if s.captured_at < cutoff]
+        fc_7d = forecast_rating(era_snaps, "overall", 7, legacy)
+        fc_30d = forecast_rating(era_snaps, "overall", 30, legacy)
         fc_custom: ForecastResult | None = (
-            forecast_rating(era_snaps, "overall", forecast) if forecast not in (7, 30) else None
+            forecast_rating(era_snaps, "overall", forecast, legacy)
+            if forecast not in (7, 30)
+            else None
         )
     else:
         anomaly = None
@@ -607,7 +610,8 @@ async def forecast_api(
         if era == "current"
         else [s for s in snaps if s.captured_at < cutoff]
     )
-    result = forecast_rating(era_snaps, mode, horizon)
+    legacy = [s for s in snaps if s.captured_at < cutoff] if era == "current" else []
+    result = forecast_rating(era_snaps, mode, horizon, legacy)
     return ForecastResponse(
         horizon=result.horizon_days,
         mode=mode,

@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -122,7 +123,8 @@ def test_the_shipped_models_cover_a_week_and_a_month() -> None:
     forecast._models.cache_clear()
     models = forecast._models()
     assert sorted(models) == [7, 30]
-    assert all(len(model["medians"]) == len(FEATURES) for model in models.values())
+    stored = json.loads(forecast._MODEL_PATH.read_text())
+    assert stored["features"] == list(FEATURES)
 
 
 def test_the_shipped_models_answer_on_a_plain_history() -> None:
@@ -130,6 +132,16 @@ def test_the_shipped_models_answer_on_a_plain_history() -> None:
     result = forecast_rating(_snaps(ratings), "overall", 30)
     assert result.predicted_delta is not None
     assert abs(result.predicted_delta) < 400
+
+
+def test_a_higher_legacy_rating_raises_the_month_forecast() -> None:
+    snaps = _snaps([1500 + (i * 37) % 90 for i in range(40)])
+
+    def month(rating: int) -> int:
+        legacy = _snaps([rating] * 10)
+        return forecast_rating(snaps, "overall", 30, legacy).predicted_delta or 0
+
+    assert month(1900) > month(1200)
 
 
 def test_result_is_frozen() -> None:

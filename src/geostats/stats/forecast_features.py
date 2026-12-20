@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from numpy.typing import NDArray
@@ -24,9 +24,22 @@ FEATURES: tuple[str, ...] = (
     "win_streak",
     "guessed_first_rate",
     "avg_guess_distance_km",
+    "legacy_last",
+    "legacy_peak",
+    "legacy_spread",
+    "legacy_games",
 )
 
 Floats = NDArray[np.float64]
+
+
+def legacy_summary(ratings: Floats, games_played: Floats) -> Floats:
+    """Last, peak and spread of the rating under the previous system, and the games played then."""
+    rated = ~np.isnan(ratings)
+    if not rated.any():
+        return np.full(4, np.nan)
+    known = ratings[rated]
+    return np.array([known[-1], known.max(), known.std(), games_played[rated][-1]])
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +53,7 @@ class History:
     win_streak: Floats
     guessed_first_rate: Floats
     avg_guess_distance_km: Floats
+    legacy: Floats = field(default_factory=lambda: np.full(4, np.nan))
 
     def until(self, k: int) -> History:
         return History(
@@ -50,6 +64,7 @@ class History:
             self.win_streak[:k],
             self.guessed_first_rate[:k],
             self.avg_guess_distance_km[:k],
+            self.legacy,
         )
 
 
@@ -68,6 +83,7 @@ def features(history: History) -> Floats:
     games = history.games_played
     last_games = float(games[-1])
     recent = r[t >= now - 30 * _DAY]
+    legacy_last, legacy_peak, legacy_spread, legacy_games = history.legacy.tolist()
     values = [
         current,
         *(current - _value_at(t, r, now - d * _DAY) for d in _CHANGE_WINDOWS),
@@ -83,5 +99,9 @@ def features(history: History) -> Floats:
         float(history.win_streak[-1]),
         float(history.guessed_first_rate[-1]),
         float(history.avg_guess_distance_km[-1]),
+        legacy_last - current,
+        legacy_peak - current,
+        legacy_spread,
+        legacy_games,
     ]
     return np.array(values, dtype=np.float64)
