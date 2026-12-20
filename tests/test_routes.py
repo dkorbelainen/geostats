@@ -89,6 +89,37 @@ def test_landing_shows_popular_profiles(client: TestClient, db: Session) -> None
     assert "Most searched" in r.text
 
 
+def test_landing_shows_the_six_most_searched_with_their_latest_rating(
+    client: TestClient, db: Session
+) -> None:
+    ids = [f"popular{i}aaaaaaaaaaaaa" for i in range(8)]
+    for i, account_id in enumerate(ids):
+        db.add(
+            Account(
+                id=account_id,
+                nick=f"Popular{i}",
+                created_at=_now(),
+                last_polled_at=_now(),
+                lookup_count=100 - i,
+            )
+        )
+    db.flush()
+    # The most searched account was polled but has no snapshot.
+    for i, account_id in enumerate(ids[1:], start=1):
+        for hours, rating in ((0, 2000 + i), (5, 1000 + i)):
+            captured = _now() - timedelta(hours=hours)
+            db.add(RatingSnapshot(account_id=account_id, captured_at=captured, rating=rating))
+    db.flush()
+    text = client.get("/").text
+    shown = [text.find(f"Popular{i}") for i in range(1, 7)]
+    assert shown == sorted(shown)
+    assert min(shown) >= 0
+    assert "Popular0" not in text
+    assert "Popular7" not in text
+    assert "2 001" in text
+    assert "1 001" not in text
+
+
 def test_account_has_lookup_count(db: Session) -> None:
     acc = _account()
     db.add(acc)
