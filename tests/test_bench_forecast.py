@@ -7,7 +7,7 @@ import pytest
 from benchmarks.forecast.baselines import theil_sen_change
 from benchmarks.forecast.data import Account, load
 from benchmarks.forecast.evaluate import direction_accuracy, mae_difference, summarize
-from benchmarks.forecast.instances import build, weekly_origins
+from benchmarks.forecast.instances import build, origins_every
 from benchmarks.forecast.train import (
     criteria,
     cross_validate,
@@ -66,10 +66,12 @@ def test_load_keeps_the_requested_period_and_marks_missing_values(tmp_path: Path
     assert account.ratings["overall"].tolist() == [990.0, 1000.0]
     assert np.isnan(account.stats["games_played"][1])
     assert account.history("nmpz").ratings.tolist() == [1100.0]
+    assert account.history("overall").legacy.tolist() == [900.0, 900.0, 0.0, 10.0]
+    assert np.isnan(account.history("nmpz").legacy).all()
 
 
-def test_weekly_origins_stop_before_the_end() -> None:
-    origins = weekly_origins(START, START + timedelta(days=15))
+def test_origins_stop_before_the_end() -> None:
+    origins = origins_every(7, START, START + timedelta(days=15))
     assert origins == [START.timestamp() + 7 * DAY * i for i in range(3)]
 
 
@@ -117,32 +119,29 @@ def test_mae_difference_is_negative_when_the_prediction_is_closer() -> None:
     assert mae_difference(actual * 0.5, np.zeros(400), actual, groups) == (diff, low, high)
 
 
-def test_ridge_wins_only_within_one_percent_of_the_best() -> None:
-    close = {"ridge alpha=1": 10.05, "ridge alpha=10": 10.2, "gbr x": 10.0}
-    assert select(close) == "ridge alpha=1"
-    assert select({"ridge alpha=1": 10.2, "gbr x": 10.0}) == "gbr x"
+def test_the_candidate_with_the_lowest_error_is_selected() -> None:
+    assert select({"ridge alpha=1": 10.05, "gbr x": 10.0}) == "gbr x"
+    assert select({"ridge alpha=1": 9.9, "gbr x": 10.0}) == "ridge alpha=1"
 
 
-def _regression() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _regression(size: int = 300) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     rng = np.random.default_rng(0)
-    rows = rng.normal(size=(300, len(FEATURES)))
-    target = 30 * rows[:, 0] - 20 * (rows[:, 1] > 0) + rng.normal(0, 1, 300)
+    rows = rng.normal(size=(size, len(FEATURES)))
+    target = 30 * rows[:, 0] - 20 * (rows[:, 1] > 0) + rng.normal(0, 1, size)
     rows[rng.random(rows.shape) < 0.05] = np.nan
-    groups = np.array([f"g{i % 60}" for i in range(300)])
+    groups = np.array([f"g{i % 60}" for i in range(size)])
     return rows, target, groups
 
 
 def test_exported_boosting_model_predicts_like_scikit_learn() -> None:
-    rows, target, _ = _regression()
-    medians = np.nanmedian(rows, axis=0)
-    filled = np.where(np.isnan(rows), medians, rows)
-    for loss in ("absolute_error", "huber"):
-        booster = fit_gbr(filled, target, loss, 3)
-        model = fit_named(f"gbr {loss} depth=3 trees=300", rows, target)
-        np.testing.assert_allclose(predict(model, rows), booster.predict(filled), atol=1e-8)
-        fewer = fit_named(f"gbr {loss} depth=3 trees=100", rows, target)
-        staged = list(booster.staged_predict(filled))[99]
-        np.testing.assert_allclose(predict(fewer, rows), staged, atol=1e-8)
+    rows, target, _ = _regression(4000)
+    booster = fit_gbr(rows, target, 7)
+    model = fit_named("gbr leaves=7 trees=300", rows, target)
+    np.testing.assert_allclose(predict(model, rows), booster.predict(rows), atol=1e-8)
+    fewer = fit_named("gbr leaves=7 trees=150", rows, target)
+    staged = list(booster.staged_predict(rows))[149]
+    np.testing.assert_allclose(predict(fewer, rows), staged, atol=1e-8)
+    assert np.unique(booster.predict(rows)).size > 2
 
 
 def test_ridge_model_fills_missing_values_and_fits_a_linear_target() -> None:
@@ -156,7 +155,7 @@ def test_ridge_model_fills_missing_values_and_fits_a_linear_target() -> None:
 def test_cross_validation_scores_every_candidate() -> None:
     rows, target, groups = _regression()
     scores = cross_validate(rows, target, groups)
-    assert len(scores) == 4 + 2 * 2 * 2
+    assert len(scores) == 4 + 3 * 2
     assert all(score > 0 for score in scores.values())
 
 

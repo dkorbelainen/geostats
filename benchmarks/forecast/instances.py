@@ -44,12 +44,12 @@ class Instances:
         )
 
 
-def weekly_origins(first: datetime, until: datetime) -> list[float]:
+def origins_every(days: int, first: datetime, until: datetime) -> list[float]:
     moments: list[float] = []
     moment = first
     while moment < until:
         moments.append(moment.timestamp())
-        moment += timedelta(days=7)
+        moment += timedelta(days=days)
     return moments
 
 

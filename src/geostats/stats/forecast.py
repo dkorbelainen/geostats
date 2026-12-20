@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -10,7 +11,7 @@ import numpy as np
 
 from geostats.models import RatingSnapshot
 from geostats.stats import _FIELD_ATTR
-from geostats.stats.forecast_features import Floats, History, features
+from geostats.stats.forecast_features import Floats, History, features, legacy_summary
 from geostats.stats.forecast_model import Model, predict
 
 _DAY = 86400.0
@@ -58,7 +59,7 @@ def predicted_change(history: History, horizon_days: int) -> float:
     return float(np.interp(horizon_days, [0, *days], [0.0, *changes]))
 
 
-def _stat(snaps: list[RatingSnapshot], name: str) -> Floats:
+def _stat(snaps: Sequence[RatingSnapshot], name: str) -> Floats:
     values = [getattr(s, name) for s in snaps]
     return np.array([np.nan if v is None else float(v) for v in values], dtype=np.float64)
 
@@ -67,7 +68,12 @@ def forecast_rating(
     snaps: list[RatingSnapshot],
     field: Literal["overall", "moving", "nomove", "nmpz"],
     horizon_days: int,
+    legacy: Sequence[RatingSnapshot] = (),
 ) -> ForecastResult:
+    """Forecast from snapshots of the current rating system.
+
+    `legacy` holds the snapshots of the system before it: players drift back to that level.
+    """
     attr = _FIELD_ATTR[field]
     rated = [s for s in snaps if getattr(s, attr) is not None]
     times = np.array([s.captured_at.timestamp() for s in rated], dtype=np.float64)
@@ -87,6 +93,7 @@ def forecast_rating(
         _stat(rated, "win_streak"),
         _stat(rated, "guessed_first_rate"),
         _stat(rated, "avg_guess_distance_km"),
+        legacy_summary(_stat(legacy, attr), _stat(legacy, "games_played")),
     )
     current = int(history.ratings[-1])
     predicted = max(0, int(round(current + predicted_change(history, horizon_days))))

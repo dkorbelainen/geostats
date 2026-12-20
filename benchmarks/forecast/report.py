@@ -75,12 +75,13 @@ def render(results: dict[str, Any], commit: str) -> str:
         "",
         f"- Data: {results['snapshots']} snapshots of {results['accounts']} accounts, "
         f"{results['since']} to {results['until']} (exclusive).",
-        f"- A forecast is made every 7 days from {FIRST_ORIGIN.date().isoformat()}, "
-        "7 and 30 days ahead, for accounts with enough history and a rating known at the "
-        "target date.",
+        f"- Forecasts are made from {FIRST_ORIGIN.date().isoformat()}, 7 and 30 days ahead, for "
+        "accounts with enough history and a rating known at the target date: every day for "
+        "training, every 7 days for the test.",
         f"- Models are selected on forecasts resolved by {results['test_start']} "
         f"({FOLDS}-fold cross-validation grouped by account) and tested on forecasts made "
         "from that date.",
+        "- The model on the site is the selected one fitted on all resolved forecasts.",
         "- Intervals: cluster bootstrap over accounts, 2000 resamples.",
         "- Direction: share of correct signs where the predicted and the actual change are "
         "both non-zero.",
@@ -93,15 +94,13 @@ def render(results: dict[str, Any], commit: str) -> str:
     lines += [
         "## Criteria",
         "",
-        "1–3 were fixed after one exploratory look at the test period with three "
-        "configurations; 4 is blind.",
+        "Features and models were chosen on forecasts resolved before the test period. "
+        "Other variants had been scored on it before the final one, so it is not blind.",
         "",
     ]
     for number, (key, text) in enumerate(_CRITERIA.items(), start=1):
         lines.append(f"{number}. {text}: **{'pass' if results['criteria'][key] else 'fail'}**")
     lines += [
-        f"{len(_CRITERIA) + 1}. 7 days on forecasts made after {results['until']}: "
-        "**pending**, needs a later export",
         "",
         "## Rating tiers",
         "",

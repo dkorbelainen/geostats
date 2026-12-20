@@ -1,7 +1,9 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from geostats.stats.forecast_features import FEATURES, History, features
+from geostats.stats.forecast_features import FEATURES, History, features, legacy_summary
 
 DAY = 86400.0
 
@@ -24,9 +26,23 @@ def _named(history: History) -> dict[str, float]:
     return dict(zip(FEATURES, features(history), strict=True))
 
 
-def test_there_are_nineteen_features() -> None:
-    assert len(FEATURES) == 19
-    assert features(_history([1000.0] * 10)).shape == (19,)
+def test_every_feature_has_a_name() -> None:
+    assert features(_history([1000.0] * 10)).shape == (len(FEATURES),)
+
+
+def test_the_legacy_rating_is_measured_against_the_current_one() -> None:
+    legacy = legacy_summary(np.array([900.0, 1500.0, np.nan]), np.array([40.0, 60.0, 80.0]))
+    f = _named(replace(_history([1000.0] * 10), legacy=legacy))
+    assert f["legacy_last"] == 500.0
+    assert f["legacy_peak"] == 500.0
+    assert f["legacy_spread"] == 300.0
+    assert f["legacy_games"] == 60.0
+
+
+def test_an_account_without_a_legacy_rating_has_missing_features() -> None:
+    assert np.isnan(legacy_summary(np.array([np.nan]), np.array([5.0]))).all()
+    f = _named(_history([1000.0] * 10))
+    assert np.isnan([f["legacy_last"], f["legacy_peak"], f["legacy_games"]]).all()
 
 
 def test_changes_are_measured_against_the_rating_that_many_days_ago() -> None:
